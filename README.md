@@ -1,0 +1,49 @@
+# pi-noca
+
+Use the model selected in [Pi](https://pi.dev) to drive a [NOCA Lite](https://docs.nvidia.com/noca/docs/docs/managed#lite) desktop, browser, or terminal. Pi handles inference, authentication, and conversation history. NVIDIA's `noca` CLI sends actions through OpenShell to a linked target. There is no second planner, model proxy, or NOCA inference key.
+
+## First run
+
+1. On the operator host, follow NVIDIA's [requirements](https://docs.nvidia.com/noca/docs/quickstart/requirements) and [quickstart](https://docs.nvidia.com/noca/docs/quickstart) to install `noca`, start the gateway, and register an **isolated test target**. You'll need Docker and Cosign. Stop before creating a native sandbox. The target must not already be linked. No local inference GPU is needed with a hosted Pi provider.
+2. Create a Lite sandbox once. Replace `desktop-1` with your registered target name:
+
+   ```sh
+   noca sandbox create --name lite-1 --lite
+   noca sandbox link lite-1 desktop-1
+   noca sandbox tools lite-1
+   ```
+
+3. From this checkout, start Pi with only this extension and no built-in or MCP tools (tested on Pi 1.10.0):
+
+   ```sh
+   PI_NOCA_SANDBOX=lite-1 pi --no-session --no-mcp --no-extensions -e ./index.ts --no-builtin-tools
+   ```
+
+   No build or dependency installation is required. Without `PI_NOCA_SANDBOX` the extension registers nothing. For persistent installation, use `pi install "$PWD"` from this directory and launch with `PI_NOCA_SANDBOX=lite-1 pi`. That **also enables your normal tools**; local shell access can bypass extension approvals.
+
+4. Use `/model` to select a tool-capable OpenRouter model or another Pi provider. Configure credentials in Pi as usual (e.g. `OPENROUTER_API_KEY` in your environment). Choose an image-capable model for desktop screenshots. Provider usage may cost money.
+5. Run `/noca start`, then try:
+
+   > Use NOCA to report the target terminal's working directory using GET /command/working-directory. Don't execute any shell commands.
+
+   Approve the request after checking the sandbox, action, and provider. Then try:
+
+   > Use NOCA to open example.com in a new browser session, report its heading, and clean up that browser session.
+
+   > Use noca_view to describe the target desktop without clicking or typing.
+
+`/noca status` shows the running or most recent Lite session. A sandbox has one running session; reuse it rather than starting another. `/noca stop` interrupts that session after confirmation, even if another client started it. Exiting Pi does not terminate it. To record successful completion instead, run `noca task session terminate lite-1 --status succeeded` from the operator shell.
+
+## Tools and boundaries
+
+- `noca_routes` lists the deployed route catalog without touching the target. See NVIDIA's [controller schemas](https://docs.nvidia.com/noca/reference/controllers) for request bodies.
+- `noca_view` returns a PNG plus the original dimensions and `state_id`. Observe again after changes. If Pi resizes the image, use original capture coordinates for actions.
+- `noca_send` accepts a service, method, path, optional JSON-encoded object, `key=value` query parameters and a 1–600 second timeout. Browser session IDs are separate from Lite sessions. Text is limited to 24,000 characters; use `noca_view` rather than raw screenshot routes for images.
+
+Each capture or controller request requires interactive confirmation. No unattended approval mode. Requests run sequentially. Cancellation stops the local CLI, not necessarily a remote action. **Check target state before retrying.** If the CLI fails, check `noca sandbox tools lite-1` and `noca task session status lite-1` outside Pi.
+
+The controls apply only to these tools, not other clients, tools or extensions. Use a dedicated target with no sensitive files, accounts or credentials. Target text and images can contain malicious instructions and enter Pi's conversation, including history sent after switching providers. Arguments can appear in process listings. Lite records requests and saves screenshots even with Pi's `--no-session`. Never put secrets in requests.
+
+## Development
+
+With Node 24 and pnpm 10: `corepack pnpm install --frozen-lockfile` then `corepack pnpm check`. The tests use Pi's real extension loader and argument validator with a temporary CLI fixture and simulated model/UI contexts. They don't call providers or require a live target. The first-run example above is the live smoke test. CLI contract: [NVIDIA/NOCA ccf20b8](https://github.com/NVIDIA/NOCA/blob/ccf20b8/docs/cli-protocol-spec.md).
