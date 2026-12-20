@@ -38,12 +38,17 @@ function context(provider = "openrouter", vision = true, approve = true) {
 }
 async function call(
   name: string,
-  args: Record<string, string | number | string[]>,
+  args: Record<string, string | number | string[] | Record<string, string>>,
   ctx = context(),
   signal?: AbortSignal,
 ) {
   const tool = ext.tools.get(name)!.definition;
-  const params = validateToolArguments(tool, { type: "toolCall", id: "1", name, arguments: args });
+  const params = validateToolArguments(tool, {
+    type: "toolCall",
+    id: "1",
+    name,
+    arguments: (tool.prepareArguments?.(args) ?? args) as typeof args,
+  });
   return tool.execute("1", params, signal, undefined, ctx);
 }
 before(async () => {
@@ -57,6 +62,7 @@ before(async () => {
  fs.appendFileSync(${JSON.stringify(log)},JSON.stringify(args)+'\\n');
  const path=args[args.indexOf('--path')+1];
  if(path==='/fail'){console.error('service_timeout private-data');process.exit(1)}
+ if(path==='/empty') {console.log('{"status_code":204}');process.exit(0)}
  if(path==='/wait'){setTimeout(()=>process.exit(1),10000)}
  else if(args[1]==='view')console.log(JSON.stringify({media_type:'image/png',screenshot:'${png}',width:1,height:1,state_id:'state-1'}));
  else if(args[1]==='tools')console.log('{"version":2,"tools":[{"path":"/health"}]}');
@@ -162,6 +168,31 @@ test("controller HTTP errors and CLI failures are tool errors, without raw stder
     (error: Error) =>
       error.message.includes("service_timeout") && !error.message.includes("private-data"),
   );
+});
+test("normalizes model request bodies and handles empty responses", async () => {
+  await call("noca_send", { ...req, method: "POST", json: { command: "pwd" } });
+  const out = await call("noca_send", { ...req, path: "/empty", json: " " });
+  assert.deepEqual(out.content, [{ type: "text", text: '{"status":204,"body":null}' }]);
+  const calls = (await readFile(log, "utf8"))
+    .trim()
+    .split("\n")
+    .slice(-2)
+    .map((line) => JSON.parse(line));
+  assert.equal(calls[0].at(-1), '{"command":"pwd"}');
+  assert.ok(!calls[1].includes("--json"));
+});
+test("invalid paths and interrupted approvals never dispatch", async () => {
+  const prior = await readFile(log, "utf8");
+  for (const path of ["/bad?foo", "/a/..", "/./b", "/bad//path", "/a#b", "/a%20", "/a b", "/a\\b"])
+    await assert.rejects(call("noca_send", { ...req, path }), /path/i);
+  const ac = new AbortController();
+  const ctx = context();
+  ctx.ui.confirm = async () => {
+    ac.abort();
+    return false;
+  };
+  await assert.rejects(call("noca_send", req, ctx, ac.signal), { name: "AbortError" });
+  assert.equal(await readFile(log, "utf8"), prior);
 });
 test("cancels an outstanding CLI request", { timeout: 3000 }, async () => {
   await assert.rejects(

@@ -2,7 +2,37 @@
 
 Use the model selected in [Pi](https://pi.dev) to drive a [NOCA Lite](https://docs.nvidia.com/noca/docs/docs/managed#lite) desktop, browser, or terminal. Pi handles inference, authentication, and conversation history. NVIDIA's `noca` CLI sends actions through OpenShell to a linked target. There is no second planner, model proxy, or NOCA inference key.
 
-## First run
+## Control this Mac (Apple Silicon)
+
+This gives the controllers access to the logged-in desktop and a shell as your user. The sandbox isolates NOCA's runtime, **not** the apps and files you let it operate. Use a separate account for sensitive work. For a separate target instead, see the next section.
+
+Install [NOCA](https://docs.nvidia.com/noca/docs/quickstart/installation), Docker, Cosign and Chrome or Chromium. Start Docker. For OrbStack, export `DOCKER_HOST="$(docker context inspect orbstack --format '{{.Endpoints.docker.Host}}')"` in the shell running NOCA and Pi. Check that no other services, including VM port forwards, occupy ports 8000–8002.
+
+One-time provisioning:
+
+```sh
+noca gateway start
+noca vm add local --name pi-mac
+noca sandbox create --name pi-noca-mac --lite
+noca sandbox link pi-noca-mac pi-mac
+```
+
+In **System Settings → Privacy & Security**, add the installed `computer_controller` executable to **Accessibility** and **Screen & System Audio Recording** (Screen Recording). Use the path from `vm add local`, e.g. `~/.noca/services/0.0.1/computer_controller`. Recheck grants after upgrades. Keep the Mac unlocked.
+
+```sh
+noca vm services restart pi-mac
+noca vm services status pi-mac
+```
+
+Check that `computer` is **READY**, not just listening. From this checkout, launch:
+
+```sh
+PI_NOCA_SANDBOX=pi-noca-mac pi --no-session --no-mcp --no-extensions -e ./index.ts --no-builtin-tools
+```
+
+Select a vision model with `/model`. Use `/noca status` and `/noca start` if needed. Close sensitive windows before approving screenshots. Try: “Use NOCA to open Calculator via Spotlight, enter 17 + 25 and verify the result. Do not use the terminal.” Review each action. `/noca stop` does not stop host services; use `noca vm services stop pi-mac` to stop them.
+
+## First run with an isolated target
 
 1. On the operator host, follow NVIDIA's [requirements](https://docs.nvidia.com/noca/docs/quickstart/requirements) and [quickstart](https://docs.nvidia.com/noca/docs/quickstart) to install `noca`, start the gateway, and register an **isolated test target**. You'll need Docker and Cosign. Stop before creating a native sandbox. The target must not already be linked. No local inference GPU is needed with a hosted Pi provider.
 2. Create a Lite sandbox once. Replace `desktop-1` with your registered target name:
