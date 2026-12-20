@@ -22,12 +22,16 @@ async function load() {
 }
 let ext: Awaited<ReturnType<typeof load>>;
 const dialogs: string[] = [];
+const statuses: (string | undefined)[] = [];
 function context(provider = "openrouter", vision = true, approve = true) {
   return {
     model: { provider, id: "test", input: vision ? ["text", "image"] : ["text"] },
     isIdle: () => true,
     hasUI: true,
+    mode: "tui",
+    sessionManager: { getSessionId: () => "one" },
     ui: {
+      setStatus: (_key: string, value?: string) => statuses.push(value),
       confirm: async (_title: string, body: string) => {
         dialogs.push(body);
         return approve;
@@ -193,6 +197,41 @@ test("invalid paths and interrupted approvals never dispatch", async () => {
   };
   await assert.rejects(call("noca_send", req, ctx, ac.signal), { name: "AbortError" });
   assert.equal(await readFile(log, "utf8"), prior);
+});
+test("one desktop approval covers screenshots, clicks and browser requests but not terminal", async () => {
+  const ctx = context();
+  const cmd = ext.commands.get("noca")!;
+  await cmd.handler("trust", ctx);
+  assert.match(statuses.at(-1) ?? "", /pi-noca|lite-1/);
+  const count = dialogs.length;
+  await call("noca_view", {}, ctx);
+  for (const service of ["computer", "browser"])
+    await call("noca_send", { ...req, service, path: "/health" }, ctx);
+  assert.equal(dialogs.length, count);
+  await assert.rejects(call("noca_send", req, context("openrouter", true, false)), /denied/);
+  await cmd.handler("revoke", { ...ctx, isIdle: () => false });
+  assert.equal(statuses.at(-1), undefined);
+  await assert.rejects(call("noca_view", {}, context("openrouter", true, false)), /denied/);
+});
+test("desktop grant expires and cannot cross runs, models or sessions", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1 });
+  const cmd = ext.commands.get("noca")!;
+  const denied = context("openrouter", true, false);
+  await cmd.handler("trust", denied);
+  await assert.rejects(call("noca_view", {}, denied), /denied/);
+  await cmd.handler("trust", context());
+  t.mock.timers.tick(15 * 60 * 1000);
+  await assert.rejects(call("noca_view", {}, denied), /denied/);
+  await cmd.handler("trust", context());
+  await assert.rejects(call("noca_view", {}, context("other", true, false)), /denied/);
+  await cmd.handler("trust", context());
+  const next = context("openrouter", true, false);
+  next.sessionManager.getSessionId = () => "two";
+  await assert.rejects(call("noca_view", {}, next), /denied/);
+  await cmd.handler("trust", context());
+  for (const fn of ext.handlers.get("agent_end") ?? [])
+    await fn({ type: "agent_end", messages: [] }, denied);
+  await assert.rejects(call("noca_view", {}, denied), /denied/);
 });
 test("cancels an outstanding CLI request", { timeout: 3000 }, async () => {
   await assert.rejects(

@@ -30,7 +30,7 @@ Check that `computer` is **READY**, not just listening. From this checkout, laun
 PI_NOCA_SANDBOX=pi-noca-mac pi --no-session --no-mcp --no-extensions -e ./index.ts --no-builtin-tools
 ```
 
-Select a vision model with `/model`. Use `/noca status` and `/noca start` if needed. Close sensitive windows before approving screenshots. Try: “Use NOCA to open Calculator via Spotlight, enter 17 + 25 and verify the result. Do not use the terminal.” Review each action. `/noca stop` does not stop host services; use `noca vm services stop pi-mac` to stop them.
+Select a vision model with `/model`. Use `/noca status` and `/noca start` if needed. Close sensitive windows before approving screenshots. Try: “Use NOCA to open Calculator via Spotlight, enter 17 + 25 and verify the result. Do not use the terminal.” Review each action, or use `/noca trust` before submitting the task. `/noca stop` does not stop host services; use `noca vm services stop pi-mac` to stop them.
 
 ## First run with an isolated target
 
@@ -72,7 +72,11 @@ Select a vision model with `/model`. Use `/noca status` and `/noca start` if nee
 - `noca_view` returns a PNG plus the original dimensions and `state_id`. Observe again after changes. If Pi resizes the image, use original capture coordinates for actions.
 - `noca_send` accepts a service, method, path, optional JSON-encoded object, `key=value` query parameters and a 1–600 second timeout. Browser session IDs are separate from Lite sessions. Text is limited to 24,000 characters; use `noca_view` rather than raw screenshot routes for images.
 
-Each capture or controller request prompts for confirmation in the TUI. In RPC mode, the client decides whether to approve; use only trusted clients. Headless requests without a UI are denied. Requests run sequentially. Cancellation stops the local CLI, not necessarily a remote action. **Check target state before retrying.** If the CLI fails, check `noca sandbox tools lite-1` and `noca task session status lite-1` outside Pi.
+**Approve once for a desktop task:** in the Pi TUI, run `/noca trust`, confirm, then submit your prompt. Screenshots, computer actions and browser requests run without further prompts for one agent run or 15 minutes, whichever comes first. The footer shows the deadline. Use `/noca revoke` to restore prompts for future requests; press Esc to interrupt an active task. Changing model, leaving the session or starting/stopping Lite clears the grant. It is not saved.
+
+This allows control of **all apps** on the linked desktop, including typing into a shell. Direct NOCA terminal requests still prompt. Do not relink the sandbox or change targets while trusted.
+
+By default each capture or controller request prompts for confirmation in the TUI. In RPC mode, the client decides whether to approve; use only trusted clients. Headless requests without a UI are denied. Requests run sequentially. Cancellation stops the local CLI, not necessarily a remote action. **Check target state before retrying.** If the CLI fails, check `noca sandbox tools lite-1` and `noca task session status lite-1` outside Pi.
 
 The controls apply only to these tools, not other clients, tools or extensions. Use a dedicated target with no sensitive files, accounts or credentials. Target text and images can contain malicious instructions and enter Pi's conversation, including history sent after switching providers. Arguments can appear in process listings. Lite records requests and saves screenshots even with Pi's `--no-session`. Never put secrets in requests.
 

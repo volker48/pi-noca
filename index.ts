@@ -124,13 +124,73 @@ export default function noca(pi: ExtensionAPI) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(sandbox))
     throw new Error("Invalid PI_NOCA_SANDBOX name");
 
+  const duration = 15 * 60 * 1000;
+  let grant:
+    | { session: string; provider: string; model: string; expires: number; timer: NodeJS.Timeout }
+    | undefined;
+  function revoke(ctx: ExtensionContext) {
+    if (!grant) return;
+    clearTimeout(grant.timer);
+    grant = undefined;
+    ctx.ui.setStatus("noca", undefined);
+  }
+  function trusted(ctx: ExtensionContext) {
+    if (!grant) return false;
+    if (
+      ctx.hasUI &&
+      ctx.mode === "tui" &&
+      Date.now() < grant.expires &&
+      grant.session === ctx.sessionManager.getSessionId() &&
+      grant.provider === ctx.model?.provider &&
+      grant.model === ctx.model.id
+    )
+      return true;
+    revoke(ctx);
+    return false;
+  }
+  pi.on("agent_end", (_event, ctx) => revoke(ctx));
+  pi.on("model_select", (_event, ctx) => revoke(ctx));
+  pi.on("session_shutdown", (_event, ctx) => revoke(ctx));
+  pi.on("session_tree", (_event, ctx) => revoke(ctx));
+
   pi.registerCommand("noca", {
-    description: "NOCA Lite: start | status | stop (interrupt current session)",
+    description: "NOCA Lite: start | status | stop | trust (next desktop task) | revoke",
     async handler(args, ctx) {
       const action = args.trim() || "status";
-      if (action !== "start" && action !== "status" && action !== "stop")
-        return ctx.ui.notify("Usage: /noca start|status|stop", "warning");
+      if (action === "revoke") {
+        revoke(ctx);
+        return ctx.ui.notify("NOCA: per-request approvals restored.", "info");
+      }
+      if (!["start", "status", "stop", "trust"].includes(action))
+        return ctx.ui.notify("Usage: /noca start|status|stop|trust|revoke", "warning");
       if (!ctx.isIdle()) return ctx.ui.notify("Wait for Pi to finish first.", "warning");
+      if (action !== "status") revoke(ctx);
+      if (action === "trust") {
+        if (!ctx.hasUI || ctx.mode !== "tui" || !ctx.model)
+          return ctx.ui.notify("Select a model in the Pi TUI first.", "warning");
+        const { provider, id: model } = ctx.model;
+        const session = ctx.sessionManager.getSessionId();
+        if (
+          !(await ctx.ui.confirm(
+            `NOCA · ${sandbox}`,
+            `Allow ${provider}/${model} to see screenshots and control all apps and the browser without further prompts for the next run (max 15 minutes)? This includes typing into a shell, sending messages and deleting files. Direct terminal API calls still prompt. /noca revoke restores prompts.`,
+          ))
+        )
+          return;
+        const expires = Date.now() + duration;
+        grant = {
+          session,
+          provider,
+          model,
+          expires,
+          timer: setTimeout(() => revoke(ctx), duration).unref(),
+        };
+        ctx.ui.setStatus(
+          "noca",
+          `NOCA · ${sandbox} · desktop trusted until ${new Date(expires).toLocaleTimeString()}`,
+        );
+        return;
+      }
       if (
         action === "stop" &&
         (!ctx.hasUI ||
@@ -181,7 +241,7 @@ export default function noca(pi: ExtensionAPI) {
         throw new Error(
           "Select a vision model with /model or use browser state or accessibility routes.",
         );
-      await approve(ctx, sandbox, "Capture desktop screenshot", signal);
+      if (!trusted(ctx)) await approve(ctx, sandbox, "Capture desktop screenshot", signal);
       const { screenshot, state_id, width, height, media_type } = await cli(
         ["task", "view", sandbox],
         signal,
@@ -237,7 +297,8 @@ export default function noca(pi: ExtensionAPI) {
       if (body) args.push("--json", JSON.stringify(body));
       for (const param of p.params ?? []) args.push("--param", param);
       if (p.timeout) args.push("--timeout", String(p.timeout));
-      await approve(ctx, sandbox, { ...p, json: body }, signal);
+      if (!trusted(ctx) || (p.service !== "computer" && p.service !== "browser"))
+        await approve(ctx, sandbox, { ...p, json: body }, signal);
       const result = await cli(args, signal, p.timeout);
       const status = result.status_code;
       if (typeof status !== "number" || (status !== 204 && !("body" in result)))
