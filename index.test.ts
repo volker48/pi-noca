@@ -1,0 +1,150 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { after, before, test } from "node:test";
+import { validateToolArguments } from "@earendil-works/pi-ai";
+import {
+  discoverAndLoadExtensions,
+  type ExtensionCommandContext,
+  type ExtensionToolContext,
+} from "@earendil-works/pi-coding-agent";
+
+const dir = await mkdtemp(join(tmpdir(), "pi-noca-"));
+const log = join(dir, "calls");
+const original = { ...process.env };
+const png =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+async function load() {
+  const { errors, extensions } = await discoverAndLoadExtensions([resolve("index.ts")], dir, dir);
+  assert.deepEqual(errors, []);
+  return extensions[0];
+}
+let ext: Awaited<ReturnType<typeof load>>;
+const dialogs: string[] = [];
+function context(provider = "openrouter", vision = true, approve = true) {
+  return {
+    model: { provider, id: "test", input: vision ? ["text", "image"] : ["text"] },
+    isIdle: () => true,
+    hasUI: true,
+    ui: {
+      confirm: async (_title: string, body: string) => {
+        dialogs.push(body);
+        return approve;
+      },
+      notify: (msg: string) => dialogs.push(msg),
+    },
+  } as unknown as ExtensionCommandContext & ExtensionToolContext;
+}
+async function call(
+  name: string,
+  args: Record<string, string | number | string[]>,
+  ctx = context(),
+  signal?: AbortSignal,
+) {
+  const tool = ext.tools.get(name)!.definition;
+  const params = validateToolArguments(tool, { type: "toolCall", id: "1", name, arguments: args });
+  return tool.execute("1", params, signal, undefined, ctx);
+}
+before(async () => {
+  await writeFile(log, "");
+  await writeFile(
+    join(dir, "noca"),
+    `#!/usr/bin/env node
+ const fs=require('node:fs');
+ const args=process.argv.slice(2);
+ if(process.env.OPENROUTER_API_KEY || args.shift()!=='--output'||args.shift()!=='json') process.exit(2);
+ fs.appendFileSync(${JSON.stringify(log)},JSON.stringify(args)+'\\n');
+ const path=args[args.indexOf('--path')+1];
+ if(path==='/fail'){console.error('service_timeout private-data');process.exit(1)}
+ if(path==='/wait'){setTimeout(()=>process.exit(1),10000)}
+ else if(args[1]==='view')console.log(JSON.stringify({media_type:'image/png',screenshot:'${png}',width:1,height:1,state_id:'state-1'}));
+ else if(args[1]==='tools')console.log('{"version":2,"tools":[{"path":"/health"}]}');
+ else if(args[1]==='session')console.log('{"session_id":"demo","status":"running"}');
+ else console.log(JSON.stringify({status_code:path==='/bad'?422:200,headers:{secret:'hidden'},body:{cwd:'/home'}}));`,
+    { mode: 0o700 },
+  );
+  process.env.PATH = dir + ":" + process.env.PATH;
+  process.env.OPENROUTER_API_KEY = "sentinel";
+  delete process.env.PI_NOCA_SANDBOX;
+  assert.equal((await load()).tools.size, 0);
+  process.env.PI_NOCA_SANDBOX = "lite-1";
+  ext = await load();
+});
+after(async () => {
+  process.env = original;
+  await rm(dir, { recursive: true, force: true });
+});
+const req = { service: "terminal", method: "GET", path: "/command/working-directory" };
+test("Pi loads the package tools and runs Lite session and catalog commands", async () => {
+  const cmd = ext.commands.get("noca")!;
+  for (const action of ["start", "status", "stop"]) await cmd.handler(action, context());
+  assert.match(await readFile(log, "utf8"), /"terminate","lite-1","--status","interrupted"/);
+  assert.deepEqual((await call("noca_routes", {})).content, [
+    { type: "text", text: '[{"path":"/health"}]' },
+  ]);
+});
+test("uses current model for each approval and returns native image blocks only to vision models", async () => {
+  for (const provider of ["openrouter", "anthropic"]) {
+    const result = await call("noca_view", {}, context(provider));
+    assert.ok(dialogs.at(-1)?.includes(provider + "/test"));
+    assert.deepEqual(result.content[1], { type: "image", mimeType: "image/png", data: png });
+    assert.match(JSON.stringify(result.content[0]), /state-1/);
+  }
+  await assert.rejects(call("noca_view", {}, context("other", false)), /vision model/);
+});
+test("sends literal argv and does not relay response headers", async () => {
+  const json = JSON.stringify({ command: 'echo "$(pwd)"' });
+  const result = await call("noca_send", {
+    ...req,
+    method: "POST",
+    path: "/command/execute",
+    json,
+    params: ["q=a b"],
+    timeout: 10,
+  });
+  assert.deepEqual(JSON.parse((await readFile(log, "utf8")).trim().split("\n").at(-1)!), [
+    "task",
+    "send",
+    "lite-1",
+    "--service",
+    "terminal",
+    "--method",
+    "POST",
+    "--path",
+    "/command/execute",
+    "--json",
+    json,
+    "--param",
+    "q=a b",
+    "--timeout",
+    "10",
+  ]);
+  assert.deepEqual(result.content, [
+    { type: "text", text: '{"status":200,"body":{"cwd":"/home"}}' },
+  ]);
+});
+test("denial, headless mode, bad input and pre-cancellation never dispatch", async () => {
+  const before = await readFile(log, "utf8");
+  await assert.rejects(call("noca_send", req, context("other", true, false)), /denied/);
+  await assert.rejects(call("noca_send", req, { ...context(), hasUI: false }), /interactive/);
+  await assert.rejects(call("noca_send", { ...req, service: "other" }), /service/);
+  await assert.rejects(call("noca_send", { ...req, json: "{" }), /Invalid JSON/);
+  await assert.rejects(call("noca_send", req, context(), AbortSignal.abort()), /abort/i);
+  assert.equal(await readFile(log, "utf8"), before);
+});
+test("controller HTTP errors and CLI failures are tool errors, without raw stderr", async () => {
+  await assert.rejects(call("noca_send", { ...req, path: "/bad" }), /HTTP 422/);
+  await assert.rejects(
+    call("noca_send", { ...req, path: "/fail" }),
+    (error: Error) =>
+      error.message.includes("service_timeout") && !error.message.includes("private-data"),
+  );
+});
+test("cancels an outstanding CLI request", { timeout: 3000 }, async () => {
+  await assert.rejects(
+    call("noca_send", { ...req, path: "/wait" }, context(), AbortSignal.timeout(500)),
+    { name: "TimeoutError" },
+  );
+  assert.match(await readFile(log, "utf8"), /\/wait/);
+});
