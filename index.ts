@@ -25,7 +25,7 @@ async function cli(args: string[], signal?: AbortSignal, seconds = 60) {
   // Pass host runtime settings, not the provider credentials in Pi's environment.
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) =>
-      /^(PATH|HOME|USER|TMPDIR|LANG|SSH_AUTH_SOCK|XDG_\w+|OPENSHELL_\w+|DOCKER_\w+|NOCA_\w+)$/.test(
+      /^(PATH|HOME|USER|TMPDIR|LANG|LC_\w+|SHELL|LOGNAME|TERM|KUBECONFIG|HTTPS?_PROXY|NO_PROXY|ALL_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|REQUESTS_CA_BUNDLE|SSH_AUTH_SOCK|XDG_\w+|OPENSHELL_\w+|DOCKER_\w+|NOCA_\w+)$/i.test(
         key,
       ),
     ),
@@ -62,7 +62,10 @@ function text(value: unknown) {
   const json = JSON.stringify(value);
   return {
     type: "text" as const,
-    text: json.length > 24000 ? json.slice(0, 24000) + "… [truncated]" : json,
+    text:
+      json.length > 24000
+        ? json.slice(0, 24000).replace(/[\ud800-\udbff]$/, "") + "… [truncated]"
+        : json,
   };
 }
 
@@ -74,8 +77,9 @@ async function approve(
 ) {
   signal?.throwIfAborted();
   if (!ctx.hasUI) throw new Error("NOCA requires interactive approval.");
+  if (!ctx.model) throw new Error("Select a model with /model.");
   const preview = JSON.stringify(request).replace(
-    /[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
     (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
   );
   if (preview.length > 4000)
@@ -83,7 +87,7 @@ async function approve(
   if (
     !(await ctx.ui.confirm(
       `NOCA · ${sandbox}`,
-      `Run this request and share the result with ${ctx.model?.provider}/${ctx.model?.id}?\n${preview}`,
+      `Run this request and share the result with ${ctx.model.provider}/${ctx.model.id}?\n${preview}`,
       { signal },
     ))
   )

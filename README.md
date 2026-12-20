@@ -13,6 +13,8 @@ Use the model selected in [Pi](https://pi.dev) to drive a [NOCA Lite](https://do
    noca sandbox tools lite-1
    ```
 
+   On OrbStack, if NOCA cannot reach `/var/run/docker.sock`, run `export DOCKER_HOST="$(docker context inspect orbstack --format '{{.Endpoints.docker.Host}}')"` before starting the gateway and Pi.
+
 3. From this checkout, start Pi with only this extension and no built-in or MCP tools (tested on Pi 1.10.0):
 
    ```sh
@@ -40,7 +42,7 @@ Use the model selected in [Pi](https://pi.dev) to drive a [NOCA Lite](https://do
 - `noca_view` returns a PNG plus the original dimensions and `state_id`. Observe again after changes. If Pi resizes the image, use original capture coordinates for actions.
 - `noca_send` accepts a service, method, path, optional JSON-encoded object, `key=value` query parameters and a 1–600 second timeout. Browser session IDs are separate from Lite sessions. Text is limited to 24,000 characters; use `noca_view` rather than raw screenshot routes for images.
 
-Each capture or controller request requires interactive confirmation. No unattended approval mode. Requests run sequentially. Cancellation stops the local CLI, not necessarily a remote action. **Check target state before retrying.** If the CLI fails, check `noca sandbox tools lite-1` and `noca task session status lite-1` outside Pi.
+Each capture or controller request prompts for confirmation in the TUI. In RPC mode, the client decides whether to approve; use only trusted clients. Headless requests without a UI are denied. Requests run sequentially. Cancellation stops the local CLI, not necessarily a remote action. **Check target state before retrying.** If the CLI fails, check `noca sandbox tools lite-1` and `noca task session status lite-1` outside Pi.
 
 The controls apply only to these tools, not other clients, tools or extensions. Use a dedicated target with no sensitive files, accounts or credentials. Target text and images can contain malicious instructions and enter Pi's conversation, including history sent after switching providers. Arguments can appear in process listings. Lite records requests and saves screenshots even with Pi's `--no-session`. Never put secrets in requests.
 

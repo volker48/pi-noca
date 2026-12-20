@@ -53,7 +53,7 @@ before(async () => {
     `#!/usr/bin/env node
  const fs=require('node:fs');
  const args=process.argv.slice(2);
- if(process.env.OPENROUTER_API_KEY || args.shift()!=='--output'||args.shift()!=='json') process.exit(2);
+ if(process.env.HTTPS_PROXY!=='http://proxy.invalid' || process.env.NOCA_X!=='yes' || process.env.OPENROUTER_API_KEY || args.shift()!=='--output'||args.shift()!=='json') process.exit(2);
  fs.appendFileSync(${JSON.stringify(log)},JSON.stringify(args)+'\\n');
  const path=args[args.indexOf('--path')+1];
  if(path==='/fail'){console.error('service_timeout private-data');process.exit(1)}
@@ -65,6 +65,8 @@ before(async () => {
     { mode: 0o700 },
   );
   process.env.PATH = dir + ":" + process.env.PATH;
+  process.env.HTTPS_PROXY = "http://proxy.invalid";
+  process.env.NOCA_X = "yes";
   process.env.OPENROUTER_API_KEY = "sentinel";
   delete process.env.PI_NOCA_SANDBOX;
   assert.equal((await load()).tools.size, 0);
@@ -126,6 +128,26 @@ test("sends literal argv and does not relay response headers", async () => {
 });
 test("denial, headless mode, bad input and pre-cancellation never dispatch", async () => {
   const before = await readFile(log, "utf8");
+  const cmd = ext.commands.get("noca")!;
+  await cmd.handler("stop", context("other", true, false));
+  await cmd.handler("stop", { ...context(), hasUI: false });
+  await cmd.handler("oops", context());
+  assert.match(dialogs.at(-1)!, /Usage/);
+  await assert.rejects(call("noca_view", {}, context("other", true, false)), /denied/);
+  await assert.rejects(
+    call("noca_send", req, { ...context(), model: undefined }),
+    /Select a model/,
+  );
+  await assert.rejects(call("noca_send", { ...req, path: "/" + "a".repeat(4000) }), /too large/);
+  await assert.rejects(
+    call(
+      "noca_send",
+      { ...req, json: JSON.stringify({ command: "a\u200f\u2028b" }) },
+      context("other", true, false),
+    ),
+    /denied/,
+  );
+  assert.ok(dialogs.at(-1)?.includes("a\\u200f\\u2028b"));
   await assert.rejects(call("noca_send", req, context("other", true, false)), /denied/);
   await assert.rejects(call("noca_send", req, { ...context(), hasUI: false }), /interactive/);
   await assert.rejects(call("noca_send", { ...req, service: "other" }), /service/);
